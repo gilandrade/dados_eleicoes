@@ -26,8 +26,9 @@ trazem, no mínimo, tudo o que as bases de município do CEM (`EL2018_MU_BRA_CEM
 Cada base (ano × unidade) é um GeoPackage com várias camadas: a de geometria
 (`municipios` ou `locais`), uma tabela sem geometria por cargo e turno (`PS1` ... `DE`,
 ligada à de geometria por `cd_mun` ou `id_local`) e uma tabela de candidatos por cargo
-(`candidatos_PS1` ...); a geometria entra uma vez só. O `.xlsx` traz as mesmas camadas
-em abas, mais a aba `conteudo`.
+(`candidatos_PS1` ...); a geometria entra uma vez só. Fora do GeoPackage, as mesmas
+camadas vão num `.xlsx` (uma aba por camada, mais a aba `conteudo`) nos municípios e numa
+pasta com um CSV por camada nos locais (o Excel dos locais deixava o zip com mais de 170 MB).
 Votos em `votos_{número}`; percentuais de 0 a 100; o exterior (só Presidente) entra
 como linha sem geometria. Tudo em `dados/04_pacote/`, com um `LEIAME.md`, o
 `dicionario_colunas.csv` e um zip por base em `zips/`.
@@ -207,7 +208,7 @@ comparacao[comparacao["municipios_diferentes"] > 0]
 
 ## Gravação e releitura
 
-Um GeoPackage e um Excel por base (`pacote.escreve_base`), e os arquivos de um por
+Um GeoPackage e um Excel ou uma pasta de CSV por base (`pacote.escreve_base`), e os arquivos de um por
 cargo da versão anterior saem do caminho. Na releitura: camadas, CRS, ids como texto,
 contagem por tabela, a junção de cada tabela de cargo com a camada de geometria (toda
 linha encontra o seu id) e os votos iguais aos da Conferência.
@@ -219,7 +220,7 @@ for ano in ANOS:
     for unidade, guarda in (("LV", locais), ("MU", municipios)):
         chaves = [(cargo, turno) for cargo in CARGOS_GERAIS for turno in pacote.turnos(cargo)]
         gdfs = {k: guarda[(ano, *k)] for k in chaves}
-        gpkg, xlsx = pacote.escreve_base(ano, unidade, gdfs, {k: candidatos[(ano, *k)] for k in chaves})
+        gpkg, tabelas_fora = pacote.escreve_base(ano, unidade, gdfs, {k: candidatos[(ano, *k)] for k in chaves})
         pacote.remove_arquivos_por_cargo(ano, unidade)
         principal, chave = pacote.CAMADA_PRINCIPAL[unidade], pacote.CHAVE_UNIDADE[unidade]
         esperadas = list(pacote.camadas_base(ano, unidade)["camada"])
@@ -228,8 +229,9 @@ for ano in ANOS:
         assert info["crs"] == "EPSG:4674", gpkg
         base = pyogrio.read_dataframe(gpkg, layer=principal, read_geometry=False)
         assert base[chave].is_unique and base[chave].str.len().min() >= (13 if unidade == "LV" else 7)
-        abas = pd.read_excel(xlsx, sheet_name=None, dtype=str)
-        assert list(abas) == [pacote.ABA_CONTEUDO, *esperadas], xlsx
+        abas = pacote.le_tabelas(tabelas_fora)
+        assert list(abas) == [pacote.ABA_CONTEUDO, *esperadas], tabelas_fora
+        assert abas[principal][chave].str.len().min() >= (13 if unidade == "LV" else 7), tabelas_fora
         for k, gdf in gdfs.items():
             tabela = pyogrio.read_dataframe(gpkg, layer=pacote.codigo_cargo(*k))
             assert len(tabela) == len(gdf) == len(abas[pacote.codigo_cargo(*k)]), (gpkg, k)
@@ -240,7 +242,9 @@ for ano in ANOS:
             "arquivo": pacote.codigo_base(ano, unidade),
             "unidade": "local de votação" if unidade == "LV" else "município", "ano": ano,
             "linhas": info["features"], "camadas": len(esperadas),
-            "MB_gpkg": round(gpkg.stat().st_size / 1e6, 1), "MB_xlsx": round(xlsx.stat().st_size / 1e6, 1),
+            "MB_gpkg": round(gpkg.stat().st_size / 1e6, 1),
+            "MB_tabelas": round(sum(p.stat().st_size for p in (
+                tabelas_fora.iterdir() if tabelas_fora.is_dir() else [tabelas_fora])) / 1e6, 1),
         })
 arquivos_df = pd.DataFrame(arquivos)
 arquivos_df
@@ -249,7 +253,7 @@ arquivos_df
 ## LEIAME, dicionário e zips
 
 Um zip por base, com o código da base no padrão do CEM (`zips/EL{ano}_{MU,LV}_BRA_CEM.zip`,
-`_CEM_V2` nos municípios de 2018 e 2022), com o GeoPackage e o Excel da base, o dicionário em
+`_CEM_V2` nos municípios de 2018 e 2022), com o GeoPackage e o Excel (ou os CSV) da base, o dicionário em
 PDF (`DIC_` + código da base, nos moldes dos PDFs do CEM), o LEIAME e o dicionário de
 colunas; e `cadastro_cem.xlsx`, uma linha por base no formato da planilha de DOI do CEM.
 
@@ -267,7 +271,7 @@ leiame = pacote.escreve_leiame(
 )
 # O zip único da versão anterior (só Presidente) sai do caminho.
 (PACOTE_DIR / "EL_PS_BRA_2018_2026.zip").unlink(missing_ok=True)
-# Um zip por base (ano × unidade), como as bases do CEM: o GeoPackage e o Excel,
+# Um zip por base (ano × unidade), como as bases do CEM: o GeoPackage e o Excel (ou os CSV),
 # o dicionário em PDF, o LEIAME e o dicionário de colunas. Os zips por ano da
 # versão anterior saem do caminho.
 for ano in ANOS:

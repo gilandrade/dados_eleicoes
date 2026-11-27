@@ -141,7 +141,7 @@ data model (geometry files vs. result files joined by a shared id).
   coleção do Download de Dados do CEM (funções em `pacote.py`, saída em
   `dados/04_pacote/`). Traz no mínimo tudo o que as bases `EL2018_MU_BRA_CEM` e
   `EL2022_MU_BRA_CEM` trazem, com Censo 2022 e malha IBGE 2022 nos três anos: locais
-  de votação e municípios do Brasil, 2018/2022/2026, um `.gpkg` e um `.xlsx` por base,
+  de votação e municípios do Brasil, 2018/2022/2026, um `.gpkg` por base e as mesmas tabelas num `.xlsx` (MU) ou numa pasta `{código}_csv` com um CSV por tabela (LV, `pacote.FORMATO_TABELAS`: com Excel o zip dos locais passava de 170 MB; com CSV fica abaixo de 100 MB),
   `EL{ano}_{LV|MU}_BRA_CEM` (`_CEM_V2` nos MU 2018/2022, nova versão das bases do CEM), com
   15 camadas (`pacote.escreve_base`): a de geometria (`municipios`/`locais`, uma vez só),
   uma tabela por cargo com os códigos do CEM (`PS1,PS2,GO1,GO2,SE,DF,DE`, ligadas por

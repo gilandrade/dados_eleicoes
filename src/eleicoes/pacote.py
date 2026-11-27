@@ -1,8 +1,9 @@
 """Pacote de dados para distribuição: eleições gerais por local de votação e por município.
 
 Funções chamadas por `14_pacote_dados.qmd`. Os arquivos seguem o padrão de nome do
-Download de Dados do CEM (`EL{ano}_{LV|MU}_BRA_CEM[_V2]`): um GeoPackage e um
-`.xlsx` por ano e unidade, com várias camadas: a de geometria (`locais` ou
+Download de Dados do CEM (`EL{ano}_{LV|MU}_BRA_CEM[_V2]`): um GeoPackage por ano e
+unidade, e as mesmas tabelas num `.xlsx` (municípios) ou numa pasta de CSV (locais),
+com várias camadas: a de geometria (`locais` ou
 `municipios`), uma tabela por cargo e turno com os códigos de cargo do CEM (`PS1`,
 `PS2`, `GO1`, `GO2`, `SE`, `DF`, `DE`), com os votos de cada candidato (ou partido,
 nos deputados) em colunas separadas, e as tabelas de candidatos.
@@ -668,8 +669,35 @@ def codigo_cargo(cargo: str, turno: int) -> str:
 
 
 def caminho_base(ano: int, unidade: str, ext: str, pasta: Path = PACOTE_DIR) -> Path:
-    """`EL2018_MU_BRA_CEM_V2.gpkg`, `EL2026_LV_BRA_CEM.xlsx` etc."""
+    """`EL2018_MU_BRA_CEM_V2.gpkg`, `EL2026_MU_BRA_CEM.xlsx` etc."""
     return Path(pasta) / f"{codigo_base(ano, unidade)}.{ext}"
+
+
+# Fora do GeoPackage, as tabelas vão num Excel (uma aba por camada) nos municípios e
+# num CSV por camada nos locais: o Excel dos locais (130–150 MB, já compactado por
+# dentro) deixava o zip com mais de 170 MB.
+FORMATO_TABELAS = {"LV": "csv", "MU": "xlsx"}
+# Ponto e vírgula, vírgula decimal e UTF-8 com BOM: abre direto no Excel em português.
+OPCOES_CSV = {"sep": ";", "decimal": ",", "encoding": "utf-8-sig"}
+
+
+def caminho_tabelas(ano: int, unidade: str, pasta: Path = PACOTE_DIR) -> Path:
+    """O `.xlsx` da base (municípios) ou a pasta `{codigo_base}_csv` (locais)."""
+    if FORMATO_TABELAS[unidade] == "csv":
+        return Path(pasta) / f"{codigo_base(ano, unidade)}_csv"
+    return caminho_base(ano, unidade, "xlsx", pasta)
+
+
+def le_tabelas(caminho: Path) -> dict[str, pd.DataFrame]:
+    """Tabelas do `.xlsx` ou da pasta de CSV, por nome de aba/arquivo, tudo como texto."""
+    caminho = Path(caminho)
+    if caminho.suffix == ".xlsx":
+        return pd.read_excel(caminho, sheet_name=None, dtype=str)
+    ordem = pd.read_csv(caminho / f"{ABA_CONTEUDO}.csv", dtype=str, **OPCOES_CSV)["arquivo"]
+    return {
+        Path(a).stem: pd.read_csv(caminho / a, dtype=str, keep_default_na=False, **OPCOES_CSV)
+        for a in [f"{ABA_CONTEUDO}.csv", *ordem]
+    }
 
 
 def camadas_base(ano: int, unidade: str) -> pd.DataFrame:
@@ -736,7 +764,7 @@ def separa_base(gdfs: dict, unidade: str) -> tuple[gpd.GeoDataFrame, dict[str, p
 def escreve_base(
     ano: int, unidade: str, gdfs: dict, cands: dict, pasta: Path = PACOTE_DIR,
 ) -> tuple[Path, Path]:
-    """GeoPackage e Excel de uma base, com várias camadas (ver `camadas_base`).
+    """GeoPackage e Excel (ou pasta de CSV, ver `FORMATO_TABELAS`) de uma base, com várias camadas.
 
     `gdfs` e `cands` são os GeoDataFrames e as tabelas de candidatos por (cargo, turno).
     """
@@ -756,10 +784,21 @@ def escreve_base(
             df if isinstance(df, gpd.GeoDataFrame) else pd.DataFrame(df), gpkg, layer=nome, driver="GPKG",
             append=i > 0, layer_options={"DESCRIPTION": descricao[nome]},
         )
+    lista = camadas.assign(linhas=[len(conteudo[c]) for c in camadas["camada"]])
+    tabelas_saida = caminho_tabelas(ano, unidade, pasta)
+    if FORMATO_TABELAS[unidade] == "csv":
+        xlsx.unlink(missing_ok=True)
+        shutil.rmtree(tabelas_saida, ignore_errors=True)
+        tabelas_saida.mkdir()
+        lista.insert(0, "arquivo", lista["camada"] + ".csv")
+        lista.to_csv(tabelas_saida / f"{ABA_CONTEUDO}.csv", index=False, **OPCOES_CSV)
+        for nome, df in conteudo.items():
+            pd.DataFrame(df).drop(columns="geometry", errors="ignore").to_csv(
+                tabelas_saida / f"{nome}.csv", index=False, **OPCOES_CSV
+            )
+        return gpkg, tabelas_saida
     with pd.ExcelWriter(xlsx, engine="openpyxl") as escritor:
-        camadas.assign(linhas=[len(conteudo[c]) for c in camadas["camada"]]).rename(
-            columns={"camada": "aba"}
-        ).to_excel(escritor, sheet_name=ABA_CONTEUDO, index=False)
+        lista.rename(columns={"camada": "aba"}).to_excel(escritor, sheet_name=ABA_CONTEUDO, index=False)
         for nome, df in conteudo.items():
             pd.DataFrame(df).drop(columns="geometry", errors="ignore").to_excel(escritor, sheet_name=nome, index=False)
     return gpkg, xlsx
@@ -778,11 +817,15 @@ def remove_arquivos_por_cargo(ano: int, unidade: str, pasta: Path = PACOTE_DIR) 
 
 
 def compacta(arquivos: list[Path], caminho_zip: Path) -> Path:
-    """Zip com os arquivos na raiz (sem pastas)."""
+    """Zip com os arquivos na raiz; uma pasta entra com o nome dela e os arquivos de dentro."""
     caminho_zip.unlink(missing_ok=True)
     with zipfile.ZipFile(caminho_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for arquivo in arquivos:
-            zf.write(arquivo, arcname=Path(arquivo).name)
+        for arquivo in map(Path, arquivos):
+            if arquivo.is_dir():
+                for dentro in sorted(arquivo.iterdir()):
+                    zf.write(dentro, arcname=f"{arquivo.name}/{dentro.name}")
+            else:
+                zf.write(arquivo, arcname=arquivo.name)
     return caminho_zip
 
 
@@ -1343,8 +1386,9 @@ def escreve_leiame(destino: Path, arquivos: pd.DataFrame, tabelas: dict, diciona
         "Uma base por ano e unidade, com o código no padrão do CEM: `EL{ano}_{LV|MU}_BRA_CEM`, com "
         "`LV` = local de votação e `MU` = município; os municípios de 2018 e 2022 levam `_CEM_V2`, por "
         "serem nova versão das bases `EL2018_MU_BRA_CEM` e `EL2022_MU_BRA_CEM`. Cada base é um zip com "
-        "um GeoPackage (`.gpkg`) e um Excel (`.xlsx`) de mesmo conteúdo, o dicionário em PDF, este "
-        "LEIAME e o `dicionario_colunas.csv`.",
+        "um GeoPackage (`.gpkg`), as mesmas tabelas fora dele (um Excel `.xlsx` nos municípios; nos "
+        "locais, a pasta `{código}_csv` com um CSV por tabela, porque o Excel dos locais passava de "
+        "130 MB), o dicionário em PDF, este LEIAME e o `dicionario_colunas.csv`.",
         "",
         _md(arquivos),
         "",
@@ -1352,8 +1396,17 @@ def escreve_leiame(destino: Path, arquivos: pd.DataFrame, tabelas: dict, diciona
         "",
         "Cada GeoPackage traz **15 camadas**: uma com geometria e 14 tabelas sem geometria. A geometria "
         "entra uma vez só, e os resultados de cada cargo ficam numa tabela à parte, ligada à camada com "
-        "geometria pela chave (`cd_mun` nos municípios, `id_local` nos locais). No Excel, cada camada é "
-        "uma aba, e a aba `conteudo` lista todas.",
+        "geometria pela chave (`cd_mun` nos municípios, `id_local` nos locais). No Excel dos municípios, "
+        "cada camada é uma aba, e a aba `conteudo` lista todas; nos locais, cada camada é um CSV da pasta "
+        "`{código}_csv`, e o `conteudo.csv` lista todos.",
+        "",
+        "Os CSV usam ponto e vírgula como separador, vírgula decimal e UTF-8 com BOM, para abrir direto "
+        "no Excel em português. Leia os códigos (`id_local`, `cd_mun_tse`, `cd_mun`, `id_zona_mun`) como "
+        "texto: `id_local` e `cd_mun_tse` começam com zeros, que somem se lidos como número (o Excel faz "
+        "isso ao abrir o CSV com dois cliques; use Dados > Obter dados > De Texto/CSV e marque essas "
+        "colunas como texto). Em R, `readr::read_csv2(arquivo, col_types = readr::cols(.default = \"c\"))` "
+        "e converta as colunas numéricas; em Python, `pd.read_csv(arquivo, sep=\";\", decimal=\",\", "
+        "dtype={\"id_local\": str, \"cd_mun_tse\": str, \"cd_mun\": str, \"id_zona_mun\": str})`.",
         "",
         _md(camadas_base(2022, "MU").assign(
             conteudo=lambda d: d["conteudo"].str.replace("malha IBGE 2022", "malha IBGE 2022; de 2024 em 2026")
@@ -1797,7 +1850,9 @@ def escreve_dicionario_pacote(ano: int, unidade: str, destino_pdf: Path, pasta: 
         f"Arquivo: #strong({_ty(codigo_base(ano, unidade))})",
         "",
         "#rect(width: 100%, stroke: 0.5pt, inset: 6pt)[",
-        f"  Formato: GeoPackage ({len(lista)} camadas) e Excel ({len(lista) + 1} abas) | Tipo: {'Polígonos (áreas)' if municipio else 'Pontos'} | Data: {ano} \\",
+        f"  Formato: GeoPackage ({len(lista)} camadas) e "
+        + (f"Excel ({len(lista) + 1} abas)" if municipio else f"CSV ({len(lista) + 1} arquivos)")
+        + f" | Tipo: {'Polígonos (áreas)' if municipio else 'Pontos'} | Data: {ano} \\",
         "  Projeção cartográfica: LatLong - SIRGAS 2000 (EPSG:4674)",
         "]",
         "",
@@ -1820,8 +1875,12 @@ def escreve_dicionario_pacote(ano: int, unidade: str, destino_pdf: Path, pasta: 
             f"turno ({siglas}) e uma com os candidatos (ou partidos) de cada cargo. As tabelas de cargo se "
             f"ligam à camada {camada} pelo campo {chave_uni}. No QGIS, ao abrir o arquivo, escolha a camada "
             f"{camada} e a tabela do cargo (ex.: PS1); depois, nas Propriedades da camada {camada}, em "
-            f"Uniões, adicione a tabela pelo campo {chave_uni} nos dois lados. No Excel, cada camada é uma "
-            "aba, e a aba conteudo lista todas."
+            f"Uniões, adicione a tabela pelo campo {chave_uni} nos dois lados. "
+            + ("No Excel, cada camada é uma aba, e a aba conteudo lista todas." if municipio else
+               f"Fora do GeoPackage, cada camada é um CSV da pasta {codigo_base(ano, unidade)}_csv, e o "
+               "conteudo.csv lista todos (ponto e vírgula como separador, vírgula decimal, UTF-8). Abra "
+               "os códigos (id_local, cd_mun_tse, cd_mun, id_zona_mun) como texto: id_local e cd_mun_tse "
+               "começam com zeros, que somem se lidos como número.")
         ),
         "",
         _tabela_typst(lista, "(auto, auto, 1fr, auto)", ["left", "center", "left", "right"]),
@@ -1900,9 +1959,9 @@ DOI_ANTERIOR_CEM = {(2018, "MU"): "10.55881/CEM.db.ele102", (2022, "MU"): "10.55
 
 
 def compacta_base(ano: int, unidade: str, pasta: Path = PACOTE_DIR) -> Path:
-    """`zips/{codigo_base}.zip`: o gpkg e o xlsx da base, o PDF, o LEIAME e o dicionário."""
+    """`zips/{codigo_base}.zip`: o gpkg e o xlsx (ou a pasta de CSV), o PDF, o LEIAME e o dicionário."""
     pasta = Path(pasta)
-    entregues = [caminho_base(ano, unidade, "gpkg", pasta), caminho_base(ano, unidade, "xlsx", pasta)]
+    entregues = [caminho_base(ano, unidade, "gpkg", pasta), caminho_tabelas(ano, unidade, pasta)]
     entregues += [pasta / caminho_dicionario_pdf(ano, unidade).name, pasta / "LEIAME.md",
                   pasta / "dicionario_colunas.csv"]
     zips = pasta / "zips"
@@ -1943,8 +2002,9 @@ def descricao_cadastro(ano: int, unidade: str, pasta: Path = PACOTE_DIR) -> str:
         )
     return texto + (
         " O GeoPackage tem várias camadas: a de geometria e uma tabela por cargo, ligadas pelo código "
-        f"{'do município' if unidade == 'MU' else 'do local'}. Acompanha uma tabela em formato excel com os "
-        "dados descritos e o dicionário em PDF."
+        f"{'do município' if unidade == 'MU' else 'do local'}. Acompanha"
+        + (" uma tabela em formato excel" if FORMATO_TABELAS[unidade] == "xlsx" else " as tabelas em formato CSV")
+        + " com os dados descritos e o dicionário em PDF."
     )
 
 
