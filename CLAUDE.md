@@ -149,7 +149,7 @@ data model (geometry files vs. result files joined by a shared id).
   vezes (MU 2018: 137 MB contra ~20 MB do CEM). Um zip por base (`zips/EL{ano}_{MU,LV}_BRA_CEM[_V2].zip`, como as bases do
   CEM, uma linha e um DOI cada; `cadastro_cem.xlsx` traz as 6 linhas no formato da planilha
   de DOI do CEM, com DOI e data em branco e fórmulas para o HTML do site e o SQL). Votos em `votos_{nr}` (em GO/SE,
-  nulo nas UFs sem aquele número), percentuais de 0 a 100, exterior sem geometria
+  nulo nas UFs sem aquele número), percentuais de 0 a 100 (sem `pc_validos_{nr}` nos LV, `pacote.SEM_PC_VALIDOS`: eram metade do tamanho), exterior sem geometria
   (só Presidente), anulados em `qt_anulados`. A Conferência compara coluna a coluna
   com o CEM (`pacote.compara_cem`): Presidente e Governador 2018 batem; as diferenças
   vêm da versão da totalização (o CEM conta Daniel Silveira, Senado/RJ 2022, como

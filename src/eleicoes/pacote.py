@@ -14,6 +14,7 @@ população, domicílios, área e densidade do Censo 2022 no lugar do Censo 2010
 from __future__ import annotations
 
 import functools
+import re
 import shutil
 import tempfile
 import unicodedata
@@ -654,6 +655,9 @@ CHAVE_UNIDADE = {"LV": "id_local", "MU": "cd_mun"}
 # Atributos que mudam de um turno para outro: vão para a tabela do cargo.
 ATRIBUTOS_POR_TURNO = {"LV": ["n_secoes"], "MU": ["n_zonas", "n_locais", "n_secoes"]}
 # Identificação repetida nas tabelas de cargo, para lê-las sem a junção.
+# Nos locais, sem `pc_validos_{nr}`: com ~94 mil linhas e até 93 números por cargo, eram
+# metade do tamanho da base, e saem de `votos_{nr} / qt_validos` (as bases do CEM só trazem votos).
+SEM_PC_VALIDOS = {"LV"}
 IDENTIFICACAO = {"LV": ["id_local", "cd_mun", "nm_mun", "sg_uf"], "MU": ["cd_mun", "nm_mun", "sg_uf"]}
 ABA_CONTEUDO = "conteudo"
 
@@ -721,6 +725,8 @@ def separa_base(gdfs: dict, unidade: str) -> tuple[gpd.GeoDataFrame, dict[str, p
     tabelas = {}
     for (cargo, turno), g in gdfs.items():
         resultado = [c for c in g.columns[list(g.columns).index("ano"):] if c != "geometry"]
+        if unidade in SEM_PC_VALIDOS:
+            resultado = [c for c in resultado if not re.match(r"^pc_validos_\d+$", c)]
         tabelas[codigo_cargo(cargo, turno)] = (
             pd.DataFrame(g[IDENTIFICACAO[unidade] + por_turno + resultado]).sort_values(chave).reset_index(drop=True)
         )
@@ -1368,7 +1374,9 @@ def escreve_leiame(destino: Path, arquivos: pd.DataFrame, tabelas: dict, diciona
         "",
         "## Colunas",
         "",
-        "Percentuais de 0 a 100. Votos em `votos_{número}` e `pc_validos_{número}`; o dono de cada "
+        "Percentuais de 0 a 100. Votos em `votos_{número}` e, nos municípios, o percentual dos válidos "
+        "em `pc_validos_{número}`. Nos locais de votação não há `pc_validos_{número}` (seriam metade "
+        "do tamanho da base): calcule `100 * votos_{número} / qt_validos`. O dono de cada "
         "número está na tabela `candidatos_{código}` do cargo (ex.: `candidatos_PS1`). A lista "
         "completa, por base e camada, está em `dicionario_colunas.csv`.",
         "",
@@ -1672,7 +1680,8 @@ def escreve_dicionario_pacote(ano: int, unidade: str, destino_pdf: Path, pasta: 
         {"coluna": "votos_NN", "descricao": "Votos no candidato (ou partido, nos deputados) de número NN. Em "
          "Governador e Senador, o candidato da UF da linha, e vazio nas UFs sem candidato com esse número; "
          "nos deputados, votos nominais e de legenda do partido, sem os votos anulados (em qt_anulados)"},
-        {"coluna": "pc_validos_NN", "descricao": "Votos do número NN sobre os válidos (%)"},
+        *([{"coluna": "pc_validos_NN", "descricao": "Votos do número NN sobre os válidos (%)"}]
+          if municipio else []),
     ])], ignore_index=True).set_axis(["Variável", "Descrição"], axis=1)
     lista = camadas_base(ano, unidade).assign(
         linhas=lambda d: [_votos(pyogrio.read_info(gpkg, layer=c)["features"]) for c in d["camada"]]
@@ -1706,7 +1715,8 @@ def escreve_dicionario_pacote(ano: int, unidade: str, destino_pdf: Path, pasta: 
             f"gerais de {ano} ({cargos_txt}) nos {_votos(len(ps1))} locais de votação (dos dois turnos; "
             f"inclusive {n_exterior} no exterior, sem geometria), com os votos de cada candidato (ou "
             "partido, nos deputados) em colunas separadas, aptos, comparecimento, abstenção, brancos, "
-            "nulos e votos anulados.",
+            "nulos e votos anulados. Os percentuais dos válidos de cada candidato não vêm nos locais "
+            "(seriam metade do tamanho da base): calcule 100 × votos_NN / qt_validos.",
             "A coordenada do TSE é validada contra a malha municipal do IBGE de 2022"
             + (" (de 2024 em Boa Esperança do Norte, MT, criado depois)" if ano_malha == 2024 else "")
             + ". Quando falha, usa-se "
